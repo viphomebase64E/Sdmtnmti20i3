@@ -16,3 +16,12 @@ __pycache__/
 *.pid
 # Unused copy of the repentogxm runtime.
 /rt/guest.c
+# Android build outputs and copied game files.
+/android/app/lib/
+/android/app/bin/
+/android/local.properties
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/app/.cxx/
+*.apk

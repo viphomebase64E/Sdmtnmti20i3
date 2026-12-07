@@ -16,6 +16,9 @@
 #include "game_hooks.h"
 #include "overlay_font.h"
 #include "settings.h"
+#ifdef __ANDROID__
+#include "plat_touch.h"
+#endif
 
 /* GL state cache. The draw path re-specifies the whole fixed-function state for every D3D draw; vitaGL marks its pipeline dirty
  * (and re-selects a shader) on each such call even when nothing changed. Every simple state call in this file goes through these
@@ -1711,7 +1714,12 @@ static void draw_vita_overlay(uint32_t frame)
     ovl_begin();
     /* The game's "BUTTON n" labels (captured above) become the Vita buttons, at the label's place and height. */
     static const float white[4] = { 1, 1, 1, 1 };
+#ifdef __ANDROID__
+    /* The labels of the on-screen controls and of a gamepad (rt/plat_touch.c). */
+    static const char *names[9] = { "", "A", "B", "X", "Y", "L", "SEL", "R", "L + R" };
+#else
     static const char *names[9] = { "", "\1", "\2", "\3", "\4", "L", "SELECT", "R", "L + R" };
+#endif
     for (int n = 1; n <= 8; n++) {
         const float *box = ovl_box[n];
         if (ovl_box_frame[n] != frame || box[2] <= box[0]) continue;
@@ -1765,6 +1773,48 @@ static void draw_settings_menu(void)
     ovl_end();
 }
 
+#ifdef __ANDROID__
+/* The on-screen controls (rt/plat_touch.c): each button is a pale disc with its label, the stick a base and a knob. */
+static void draw_touch_overlay(void)
+{
+    const touch_btn_view *btns;
+    int count;
+    float scx, scy, sdx, sdy, sr;
+    int sactive;
+    if (!touch_overlay(&btns, &count, &scx, &scy, &sdx, &sdy, &sr, &sactive))
+        return;
+    ovl_begin();
+    static const float white[4] = { 1, 1, 1, 1 };
+    glDisable(GL_TEXTURE_2D);
+    glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    /* The stick: base ring and knob. */
+    glColor4f(1, 1, 1, sactive ? 0.24f : 0.10f);
+    ovl_rounded_rect(scx - sr, scy - sr, 2 * sr, 2 * sr, sr);
+    float kr = sr * 0.52f;
+    glColor4f(1, 1, 1, 0.30f);
+    ovl_rounded_rect(scx + sdx - kr, scy + sdy - kr, 2 * kr, 2 * kr, kr);
+    for (int i = 0; i < count; i++) {
+        const touch_btn_view *b = &btns[i];
+        if (b->r <= 0 || !b->label || !b->label[0]) continue;
+        glColor4f(1, 1, 1, b->pressed ? 0.42f : 0.16f);
+        ovl_rounded_rect(b->x - b->r, b->y - b->r, 2 * b->r, 2 * b->r, b->r);
+    }
+    glEnable(GL_TEXTURE_2D);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    for (int i = 0; i < count; i++) {
+        const touch_btn_view *b = &btns[i];
+        if (b->r <= 0 || !b->label || !b->label[0]) continue;
+        float len = (float)strlen(b->label);
+        float sc = b->r * 1.8f / (float)OVL_CELL_H;                          /* label height */
+        float scw = b->r * 1.7f / (len * 0.6f * (float)OVL_CELL_W);         /* label width */
+        if (scw < sc) sc = scw;
+        float tw = len * 0.6f * (float)OVL_CELL_W * sc;
+        ovl_text(b->x - tw / 2, b->y - (float)OVL_CELL_H * sc / 2, sc, b->label, white);
+    }
+    ovl_end();
+}
+#endif
+
 /* The GL half of Present (the render thread in mode 1); the game thread counts the frame. */
 static void exec_present(d3d_device *d, int overlay)
 {
@@ -1811,6 +1861,9 @@ static void exec_present(d3d_device *d, int overlay)
     if (overlay) draw_vita_overlay(d->frame);
     if (tmnt_stage_choice_hint) draw_stage_hint();
     if (settings_open) draw_settings_menu();
+#ifdef __ANDROID__
+    draw_touch_overlay();
+#endif
     if ((int)d->frame == shot_frame || (shot_every && d->frame % (uint32_t)shot_every == 0)) {
         char name[64];
         snprintf(name, sizeof name, "frame_%04u.png", d->frame);

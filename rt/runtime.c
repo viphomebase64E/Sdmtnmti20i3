@@ -22,6 +22,9 @@
 #ifdef __vita__
 #include "pe_image.h"
 #include "plat.h"
+#elif defined(__ANDROID__)
+#include "pe_image.h"
+#include "plat.h"
 #endif
 
 uint8_t *guest_membase;
@@ -51,7 +54,15 @@ extern const guest_import_slot guest_import_slots[];
 extern const uint32_t guest_import_count;
 #endif
 
-static pthread_mutex_t heap_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
+static pthread_mutex_t heap_lock = RT_RECURSIVE_MUTEX_INITIALIZER;
+static pthread_mutex_t d3d_lock = RT_RECURSIVE_MUTEX_INITIALIZER;   /* the one Direct3D device behind the draw pipeline */
+
+/* Where the platform has no static recursive initializer (glibc, bionic): open the locks once, before any thread runs. */
+static void rt_runtime_locks_open(void)
+{
+    rt_mutex_recursive(&heap_lock);
+    rt_mutex_recursive(&d3d_lock);
+}
 static int trace_imports;
 
 void rt_log(const char *fmt, ...)
@@ -500,7 +511,6 @@ void rt_thunk_call(CPU *__restrict c, uint32_t addr)
         prof_thunk_n[i]++;
     } else if (t->serial && guest_pt_cpu) {
         /* Draw pipeline on: the game thread (loading) and the draw worker both reach Direct3D; the layer behind it expects one. */
-        static pthread_mutex_t d3d_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
         if (c != guest_pt_cpu && getenv("TMNT_PIPE_TRACE")) {   /* which Direct3D calls the game thread makes while the worker draws */
             static uint32_t n[RT_MAX_THUNKS];
             static uint64_t last;
@@ -760,7 +770,7 @@ static void bind_imports(void)
 
 static void load_image(const char *path)
 {
-#ifdef __vita__
+#if defined(__vita__) || defined(__ANDROID__)
     /* The image is laid out from TMNT_EN.EXE itself when it is there; image.bin from older versions still works. */
     FILE *exe = fopen("TMNT_EN.EXE", "rb");
     if (exe) {
@@ -768,8 +778,8 @@ static void load_image(const char *path)
         char err[256], msg[512];
         if (!pe_image_load("TMNT_EN.EXE", guest_membase + GUEST_IMAGE_BASE, guest_image_size, guest_image_entry, err, sizeof err)) {
             rt_log("[rt] %s\n", err);
-            snprintf(msg, sizeof msg, "TMNT_EN.EXE in ux0:data/TMNT2003/ cannot be used: %s.\n\n"
-                     "Copy TMNT_EN.EXE and tmnt_code.so again from the same run of tools/make_vita_files.py.", err);
+            snprintf(msg, sizeof msg, "TMNT_EN.EXE in the game folder cannot be used: %s.\n\n"
+                     "Copy TMNT_EN.EXE and tmnt_code.so again from the same run of the files tool (see the README).", err);
             plat_fatal(msg);
         }
         rt_log("[rt] image laid out from TMNT_EN.EXE\n");
@@ -780,9 +790,9 @@ static void load_image(const char *path)
     FILE *f = fopen(path, "rb");
     if (!f) {
         rt_log("[rt] cannot open %s\n", path);
-#ifdef __vita__
-        plat_fatal("The game's executable (TMNT_EN.EXE) is missing from ux0:data/TMNT2003/.\n\n"
-                   "Copy it there with the files made by tools/make_vita_files.py (see the README).");
+#if defined(__vita__) || defined(__ANDROID__)
+        plat_fatal("The game's executable (TMNT_EN.EXE) is missing from the game folder.\n\n"
+                   "Copy it there with the files made by the game files tool (see the README).");
 #endif
         exit(2);
     }
@@ -790,9 +800,9 @@ static void load_image(const char *path)
     fclose(f);
     if (got != guest_image_size) {
         rt_log("[rt] short image %s: %zu of %u bytes\n", path, got, guest_image_size);
-#ifdef __vita__
-        plat_fatal("image.bin in ux0:data/TMNT2003/ is incomplete or does not match tmnt_code.so.\n\n"
-                   "Copy both files again from the same run of tools/make_vita_files.py.");
+#if defined(__vita__) || defined(__ANDROID__)
+        plat_fatal("image.bin in the game folder is incomplete or does not match tmnt_code.so.\n\n"
+                   "Copy both files again from the same run of the game files tool (see the README).");
 #endif
         exit(2);
     }
@@ -815,9 +825,12 @@ static void init_teb(CPU *c)
 }
 
 #ifndef __vita__
-#include <execinfo.h>
 #include <signal.h>
-/* Host crash report: the faulting address as a guest address when it lies in the guest block, plus the native stack (sub_RVA names). */
+#ifndef __ANDROID__
+#include <execinfo.h>
+#endif
+/* Host crash report: the faulting address as a guest address when it lies in the guest block, plus the native stack
+ * (sub_RVA names) where the platform has one (bionic on Android has no backtrace). */
 static void crash_handler(int sig, siginfo_t *info, void *ctx)
 {
     (void)ctx;
@@ -826,29 +839,17 @@ static void crash_handler(int sig, siginfo_t *info, void *ctx)
     int n = snprintf(line, sizeof line, "[crash] signal %d at host %p (guest %08lx%s)\n", sig, info->si_addr,
                      (unsigned long)(a - base), a >= base && a < base + GUEST_SPACE ? "" : ", outside the guest block");
     write(2, line, (size_t)n);
+#ifndef __ANDROID__
     void *frames[48];
     int count = backtrace(frames, 48);
     backtrace_symbols_fd(frames, count, 2);
+#endif
     _exit(128 + sig);
 }
 #endif
 
-#ifdef __vita__
-/* Newlib heap for host allocations; the guest space is its own memory block. */
-int _newlib_heap_size_user = 48 * 1024 * 1024;
-#define VITA_DATA_DIR "ux0:data/TMNT2003"
-/* Translated code nests every guest call on the native stack: the game runs on a thread with a large one. */
-#define VITA_GAME_STACK (8U << 20)
-
-static void *alloc_guest_space(void)
-{
-    SceUID b = sceKernelAllocMemBlock("tmnt_guest", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, GUEST_SPACE, NULL);
-    void *m = NULL;
-    if (b < 0 || sceKernelGetMemBlockBase(b, &m) < 0) return NULL;
-    return m;
-}
-
-/* tmnt_env.txt in the data folder: NAME=value lines, the Vita's stand-in for environment variables. */
+/* tmnt_env.txt in the data folder: NAME=value lines, the stand-in for environment variables on platforms without a shell
+ * (the Vita and the Android build). */
 static void load_env_file(void)
 {
     FILE *f = fopen("tmnt_env.txt", "r");
@@ -862,6 +863,23 @@ static void load_env_file(void)
         setenv(line, eq + 1, 1);
     }
     fclose(f);
+}
+
+/* Translated code nests every guest call on the native stack: the game runs on a thread with a large one (the Vita and
+ * Android mains). */
+#define GAME_STACK (8U << 20)
+
+#ifdef __vita__
+/* Newlib heap for host allocations; the guest space is its own memory block. */
+int _newlib_heap_size_user = 48 * 1024 * 1024;
+#define VITA_DATA_DIR "ux0:data/TMNT2003"
+
+static void *alloc_guest_space(void)
+{
+    SceUID b = sceKernelAllocMemBlock("tmnt_guest", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, GUEST_SPACE, NULL);
+    void *m = NULL;
+    if (b < 0 || sceKernelGetMemBlockBase(b, &m) < 0) return NULL;
+    return m;
 }
 #else
 static void *alloc_guest_space(void)
@@ -892,6 +910,7 @@ static int game_main(int argc, char **argv)
         return 2;
     }
     guest_membase = m;
+    rt_runtime_locks_open();
     heap_init(GUEST_HEAP_LO, GUEST_SPACE);
 #ifdef TMNT_CODE_SO
     code_so_load("tmnt_code.so");
@@ -969,11 +988,45 @@ int main(void)
     }
     pthread_attr_t a;
     pthread_attr_init(&a);
-    pthread_attr_setstacksize(&a, VITA_GAME_STACK);
+    pthread_attr_setstacksize(&a, GAME_STACK);
     pthread_t t;
     pthread_create(&t, &a, game_thread, NULL);
     pthread_join(t, NULL);
     rt_log("[vita] game exited (%d)\n", game_exit);
+    return game_exit;
+}
+#elif defined(__ANDROID__)
+static int game_exit;
+
+static void *game_thread(void *arg)
+{
+    (void)arg;
+    plat_thread_label("main");
+    char *argv[] = { "tmnt", NULL };
+    game_exit = game_main(1, argv);
+    return NULL;
+}
+
+/* SDL_main: the entry point SDLActivity calls in libmain.so. The game folder is the app's external storage (like the
+ * Vita's ux0:data/TMNT2003): the executable, the data files and tmnt_code.so go there (see the README). */
+int SDL_main(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    const char *dir = plat_data_dir();
+    if (dir) chdir(dir);
+    freopen("log.txt", "w", stderr);
+    setvbuf(stderr, NULL, _IOLBF, 0);
+    char cwd[256];
+    rt_log("[android] cwd %s\n", getcwd(cwd, sizeof cwd) ? cwd : "?");
+    load_env_file();
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, GAME_STACK);
+    pthread_t t;
+    pthread_create(&t, &a, game_thread, NULL);
+    pthread_join(t, NULL);
+    rt_log("[android] game exited (%d)\n", game_exit);
     return game_exit;
 }
 #else

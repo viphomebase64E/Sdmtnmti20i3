@@ -1,5 +1,11 @@
-/* SDL2 + OpenGL 2.1 platform layer for the Mac build. */
+/* SDL2 + OpenGL platform layer: the Mac build (desktop OpenGL) and the Android build (OpenGL ES 2 through gl4es, touch
+ * controls in rt/plat_touch.c, the game's files under the app's external storage). */
 #include <SDL.h>
+#ifdef __ANDROID__
+#include <SDL_system.h>
+#include <jni.h>
+#include <unistd.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +14,11 @@
 #include "osdep.h"
 #include "plat.h"
 #include "runtime.h"
+#ifdef __ANDROID__
+#include "game_hooks.h"
+#include "plat_touch.h"
+#include "settings.h"
+#endif
 
 static SDL_Window *window;
 static SDL_GLContext glctx;
@@ -15,6 +26,94 @@ static int win_w, win_h;
 static int game_w, game_h;   /* the size the game asked for; Win32 reports this one */
 static uint8_t dik[256];
 static SDL_GameController *pad;
+
+#ifdef __ANDROID__
+/* The Android input machine (mirrors rt/plat_vita.c): touch controls and real gamepads feed the same buttons, Select +
+ * Start opens the settings menu, Start is Enter on the title screen and Esc elsewhere, L + R together is game button 8. */
+static pthread_mutex_t pause_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pause_cond = PTHREAD_COND_INITIALIZER;
+static int app_paused;
+static int input_blocked;   /* the settings menu is open (or was just closed): the game gets no input */
+static uint32_t prev_buttons;
+static SDL_AudioDeviceID audio_dev;
+
+static uint32_t merged_buttons(void)
+{
+    uint32_t t = 0;
+    int32_t ts[2];
+    touch_state(&t, ts);
+    uint32_t b = t & 0x7FU;   /* touch A B X Y L SEL R = game buttons 1..7 */
+    if (pad) {
+        static const SDL_GameControllerButton map[7] = { SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B,
+            SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y, SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
+            SDL_CONTROLLER_BUTTON_BACK, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER };
+        for (int i = 0; i < 7; i++)
+            if (SDL_GameControllerGetButton(pad, map[i])) b |= 1U << i;
+    }
+    const uint32_t lr = (1U << TOUCH_BTN_L) | (1U << TOUCH_BTN_R);
+    if ((b & lr) == lr) {
+        b &= ~lr;
+        b |= 1U << 7;   /* L + R is game button 8, the default special attack */
+    }
+    return b;
+}
+
+typedef struct { uint32_t game; int start, select, up, down, left, right; } merged_input;
+
+static void merged_state(merged_input *s)
+{
+    uint32_t t = 0;
+    int32_t ts[2] = { 0, 0 };
+    touch_state(&t, ts);
+    memset(s, 0, sizeof *s);
+    s->game = t & 0x7FU;
+    s->start = (t & (1U << TOUCH_BTN_START)) != 0;
+    s->select = (t & (1U << TOUCH_BTN_SELECT)) != 0;
+    if (t & (1U << TOUCH_BTN_MENU)) s->start = s->select = 1;   /* the MENU button sends Select + Start */
+    /* The touch stick is also the d-pad in menus. */
+    if (ts[0] < -450) s->left = 1;
+    if (ts[0] > 450) s->right = 1;
+    if (ts[1] < -450) s->up = 1;
+    if (ts[1] > 450) s->down = 1;
+    if (pad) {
+        static const SDL_GameControllerButton map[7] = { SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B,
+            SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y, SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
+            SDL_CONTROLLER_BUTTON_BACK, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER };
+        for (int i = 0; i < 7; i++)
+            if (SDL_GameControllerGetButton(pad, map[i])) s->game |= 1U << i;
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_START)) s->start = 1;
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK)) s->select = 1;
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_UP)) s->up = 1;
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) s->down = 1;
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) s->left = 1;
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) s->right = 1;
+    }
+    const uint32_t lr = (1U << TOUCH_BTN_L) | (1U << TOUCH_BTN_R);
+    if ((s->game & lr) == lr) {
+        s->game &= ~lr;
+        s->game |= 1U << 7;   /* L + R is game button 8, the default special attack */
+    }
+}
+
+static void pause_set(int paused)
+{
+    pthread_mutex_lock(&pause_lock);
+    if (paused != app_paused) {
+        app_paused = paused;
+        if (paused) touch_release_all();
+        if (audio_dev) SDL_PauseAudioDevice(audio_dev, paused);
+        pthread_cond_broadcast(&pause_cond);
+    }
+    pthread_mutex_unlock(&pause_lock);
+}
+
+static void pause_wait(void)
+{
+    pthread_mutex_lock(&pause_lock);
+    while (app_paused) pthread_cond_wait(&pause_cond, &pause_lock);
+    pthread_mutex_unlock(&pause_lock);
+}
+#endif
 
 /* SDL scancode -> DirectInput DIK code (US layout, the keys a game uses). */
 static uint8_t dik_of(SDL_Scancode s)
@@ -61,23 +160,43 @@ int plat_video_init(int width, int height)
 {
     if (window)
         return 1;
+#ifdef __ANDROID__
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
+#endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
         rt_log("[plat] SDL_Init: %s\n", SDL_GetError());
         return 0;
     }
+#ifdef __ANDROID__
+    /* gl4es turns the fixed-function OpenGL the renderer uses into GLES 2 calls. */
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+#else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+#endif
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     game_w = win_w = width;
     game_h = win_h = height;
+#ifdef __ANDROID__
+    SDL_DisplayMode mode;
+    if (SDL_GetDesktopDisplayMode(0, &mode) == 0) { win_w = mode.w; win_h = mode.h; }
+    /* TMNT_WINDOW=WxH is ignored on Android: the game always runs full screen. */
+    Uint32 wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN_DESKTOP;
+    window = SDL_CreateWindow("TMNT (2003)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h, wflags);
+#else
     /* TMNT_WINDOW=WxH: a window of another size, e.g. 960x544 to preview the Vita screen. */
     const char *ws = getenv("TMNT_WINDOW");
     if (ws && sscanf(ws, "%dx%d", &win_w, &win_h) != 2) { win_w = width; win_h = height; }
     /* TMNT_HIDDEN=1: no visible window (automated test runs); rendering and screenshots still work. */
     Uint32 wflags = SDL_WINDOW_OPENGL | (getenv("TMNT_HIDDEN") && atoi(getenv("TMNT_HIDDEN")) ? SDL_WINDOW_HIDDEN : 0);
     window = SDL_CreateWindow("TMNT (translated)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h, wflags);
+#endif
     if (!window) {
         rt_log("[plat] SDL_CreateWindow: %s\n", SDL_GetError());
         return 0;
@@ -88,6 +207,10 @@ int plat_video_init(int width, int height)
         return 0;
     }
     SDL_GL_SetSwapInterval(getenv("TMNT_VSYNC") ? 1 : 0);
+#ifdef __ANDROID__
+    SDL_GL_GetDrawableSize(window, &win_w, &win_h);
+    touch_init(win_w, win_h);
+#endif
     rt_log("[plat] GL %s / %s, window %dx%d\n", glGetString(GL_VERSION), glGetString(GL_RENDERER), win_w, win_h);
     for (int i = 0; i < SDL_NumJoysticks(); i++)
         if (SDL_IsGameController(i) && (pad = SDL_GameControllerOpen(i)) != NULL)
@@ -109,6 +232,9 @@ void plat_game_size(int *w, int *h)
 
 void plat_swap(void)
 {
+#ifdef __ANDROID__
+    pause_wait();
+#endif
     SDL_GL_SwapWindow(window);
 }
 
@@ -157,11 +283,93 @@ static void scripted_keys(void)
         play_keys(area_keys, area_count, (uint32_t)((rt_now_us() - tmnt_area_started_us) / 1000U));
 }
 
+#ifdef __ANDROID__
+/* The settings menu and the Start key, once per pump, on the thread that pumps (rt/plat_vita.c does the same on the Vita). */
+static void android_machine(void)
+{
+    merged_input s;
+    static merged_input prev;
+    merged_state(&s);
+    uint32_t pressed = 0;
+    if (s.up && !prev.up) pressed |= SETTINGS_BTN_UP;
+    if (s.down && !prev.down) pressed |= SETTINGS_BTN_DOWN;
+    if (s.left && !prev.left) pressed |= SETTINGS_BTN_LEFT;
+    if (s.right && !prev.right) pressed |= SETTINGS_BTN_RIGHT;
+    if ((s.game & (1U << TOUCH_BTN_B)) && !(prev.game & (1U << TOUCH_BTN_B))) pressed |= SETTINGS_BTN_CLOSE;
+    if (s.start && !prev.start) pressed |= SETTINGS_BTN_START;
+    prev = s;
+    int was_open = settings_open;
+    if (settings_input(pressed, s.select ? SETTINGS_BTN_SELECT : 0)) input_blocked = 1;
+    else if (input_blocked && !s.game && !s.start && !s.select && !s.up && !s.down && !s.left && !s.right) input_blocked = 0;
+    /* Start: Enter on the title screen ("PRESS START" takes Enter), elsewhere Esc, the game's pause key. */
+    int start = s.start, title = start && tmnt_title_active();
+    if (input_blocked && (was_open || title)) start = title = 0;
+    dik[0x1C] = title ? 0x80 : 0;
+    dik[0x01] = start && !title ? 0x80 : 0;
+    /* L + R + SEL: ask the renderer for a screenshot and a draw dump of the next frame (it polls for dump.req). */
+    uint32_t tb;
+    int32_t ts[2];
+    touch_state(&tb, ts);
+    int l = (tb & (1U << TOUCH_BTN_L)) != 0, r = (tb & (1U << TOUCH_BTN_R)) != 0;
+    int sel = (tb & ((1U << TOUCH_BTN_SELECT) | (1U << TOUCH_BTN_MENU))) != 0;
+    if (pad) {
+        l |= SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+        r |= SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
+        sel |= SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK);
+    }
+    static int combo_held;
+    int held = l && r && sel;
+    if (held && !combo_held) {
+        FILE *f = fopen("dump.req", "w");
+        if (f) fclose(f);
+        rt_log("[plat] dump requested\n");
+    }
+    combo_held = held;
+}
+#endif
+
 int plat_pump(void)
 {
     SDL_Event e;
     int alive = 1;
     scripted_keys();
+#ifdef __ANDROID__
+    for (;;) {
+        int got = app_paused ? SDL_WaitEventTimeout(&e, 250) : SDL_PollEvent(&e);
+        if (!got) {
+            if (app_paused) continue;
+            break;
+        }
+        if (e.type == SDL_QUIT) {
+            alive = 0;
+            break;
+        } else if (e.type == SDL_APP_WILLENTERBACKGROUND || e.type == SDL_APP_DIDENTERBACKGROUND) {
+            pause_set(1);
+        } else if (e.type == SDL_APP_WILLENTERFOREGROUND || e.type == SDL_APP_DIDENTERFOREGROUND) {
+            pause_set(0);
+        } else if (e.type == SDL_FINGERDOWN) {
+            touch_finger(e.tfinger.fingerId, 1, e.tfinger.x * win_w, e.tfinger.y * win_h);
+        } else if (e.type == SDL_FINGERUP) {
+            touch_finger(e.tfinger.fingerId, 0, e.tfinger.x * win_w, e.tfinger.y * win_h);
+        } else if (e.type == SDL_FINGERMOTION) {
+            touch_finger_move(e.tfinger.fingerId, e.tfinger.x * win_w, e.tfinger.y * win_h);
+        } else if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) {
+            uint8_t k = dik_of(e.key.keysym.scancode);
+            if (k)
+                dik[k] = e.type == SDL_KEYDOWN ? 0x80 : 0;
+        } else if (e.type == SDL_CONTROLLERDEVICEADDED && !pad) {
+            pad = SDL_GameControllerOpen(e.cdevice.which);
+        } else if (e.type == SDL_CONTROLLERDEVICEREMOVED && pad) {
+            if (SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) == e.cdevice.which) {
+                SDL_GameControllerClose(pad);
+                pad = NULL;
+            }
+        }
+    }
+    if (!app_paused)
+        android_machine();
+    return alive;
+#else
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_QUIT)
             alive = 0;
@@ -175,6 +383,7 @@ int plat_pump(void)
             pad = SDL_GameControllerOpen(e.cdevice.which);
     }
     return alive;
+#endif
 }
 
 const uint8_t *plat_dik_state(void)
@@ -187,6 +396,35 @@ void plat_pad(uint32_t *buttons, int32_t axes[4], int *pov)
     *buttons = 0;
     axes[0] = axes[1] = axes[2] = axes[3] = 0;
     *pov = -1;
+#ifdef __ANDROID__
+    if (input_blocked)
+        return;
+    merged_input s;
+    merged_state(&s);
+    *buttons = s.game;   /* game buttons 1..8: the L + R chord is already game button 8 */
+    uint32_t tb;
+    int32_t ts[2];
+    touch_state(&tb, ts);
+    axes[0] = ts[0];
+    axes[1] = ts[1];
+    int up = 0, dn = 0, lf = 0, rt = 0;
+    if (pad) {
+        if (!axes[0] && !axes[1]) {
+            axes[0] = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX) * 1000 / 32767;
+            axes[1] = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY) * 1000 / 32767;
+        }
+        axes[2] = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX) * 1000 / 32767;
+        axes[3] = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY) * 1000 / 32767;
+        up = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_UP);
+        dn = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN);
+        lf = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT);
+        rt = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT);
+    }
+    if (up || dn || lf || rt) {
+        static const int dirs[3][3] = { { 31500, 0, 4500 }, { 27000, -1, 9000 }, { 22500, 18000, 13500 } };
+        *pov = dirs[dn ? 2 : up ? 0 : 1][lf ? 0 : rt ? 2 : 1];
+    }
+#else
     if (!pad)
         return;
     static const SDL_GameControllerButton map[] = { SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_X,
@@ -205,6 +443,7 @@ void plat_pad(uint32_t *buttons, int32_t axes[4], int *pov)
         static const int dirs[3][3] = { { 31500, 0, 4500 }, { 27000, -1, 9000 }, { 22500, 18000, 13500 } };
         *pov = dirs[dn ? 2 : up ? 0 : 1][lf ? 0 : rt ? 2 : 1];
     }
+#endif
 }
 
 uint64_t plat_ticks_us(void)
@@ -323,6 +562,9 @@ int plat_audio_start(void (*mix)(int16_t *out, int frames))
         rt_log("[plat] SDL_OpenAudioDevice: %s\n", SDL_GetError());
         return 44100;
     }
+#ifdef __ANDROID__
+    audio_dev = dev;   /* paused with the app in the background */
+#endif
     SDL_PauseAudioDevice(dev, 0);
     rt_log("[plat] audio %d Hz, %d ch, %d samples\n", have.freq, have.channels, have.samples);
     return have.freq;
@@ -338,3 +580,36 @@ void plat_gl_thread(int take)
 {
     if (SDL_GL_MakeCurrent(window, take ? glctx : NULL) != 0) rt_log("[plat] SDL_GL_MakeCurrent(%d): %s\n", take, SDL_GetError());
 }
+
+void plat_fatal(const char *msg)
+{
+    rt_log("[fatal] %s\n", msg);
+#ifdef __ANDROID__
+    /* TMNTActivity.showFatalMessage runs a message box on the UI thread; its OK button ends the app. */
+    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
+    jobject act = env ? (jobject)SDL_AndroidGetActivity() : NULL;
+    if (env && act) {
+        jclass cls = (*env)->GetObjectClass(env, act);
+        jmethodID mid = (*env)->GetMethodID(env, cls, "showFatalMessage", "(Ljava/lang/String;)V");
+        if (mid) {
+            jstring j = (*env)->NewStringUTF(env, msg);
+            (*env)->CallVoidMethod(env, act, mid, j);
+            (*env)->DeleteLocalRef(env, j);
+        }
+        (*env)->DeleteLocalRef(env, cls);
+        (*env)->DeleteLocalRef(env, act);
+    }
+    for (;;) sleep(3600);
+#else
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "TMNT (2003)", msg, window);
+    exit(1);
+#endif
+}
+
+#ifdef __ANDROID__
+const char *plat_data_dir(void)
+{
+    const char *p = SDL_AndroidGetExternalStoragePath();
+    return p ? p : SDL_AndroidGetInternalStoragePath();
+}
+#endif

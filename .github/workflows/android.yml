@@ -1,0 +1,72 @@
+# The Android APK: built on pushes and pull requests, attached to the release on v* tags. The APK holds only the port's
+# own code; each user makes tmnt_code.so and copies the game files to the device (tools/make_android_files.py, README).
+name: android
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Build the APKs
+        working-directory: android
+        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleRelease
+      - name: Collect the APKs
+        run: |
+          mkdir -p upload
+          cp android/app/build/outputs/apk/debug/app-debug.apk upload/TMNT2003-Android-debug.apk
+          cp android/app/build/outputs/apk/release/*.apk upload/
+          cd upload && for f in app-release*.apk; do mv "$f" "TMNT2003-Android-${f#app-}"; done && cd ..
+          ls -la upload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TMNT2003-Android
+          path: upload
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --notes ""
+          gh release upload "$GITHUB_REF_NAME" upload/*.apk --clobber
+
+  tools-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python packages
+        run: python -m pip install -r tools/vita_code/requirements.txt
+      - name: The game files tools (syntax and error paths)
+        run: |
+          python -m py_compile recomp/discover.py recomp/gen_c.py recomp/gen_tables.py tools/make_vita_files.py tools/make_android_files.py
+          out=$(python tools/make_android_files.py /nonexistent out 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q "TMNT_EN.EXE was not found"

@@ -168,7 +168,7 @@ def translate(exe, out_dir):
             die("recomp/%s.py failed: %s" % (step, code))
 
 
-def build_code(out_dir, extra_flags=(), src_dir=None, obj_dir=None):
+def build_code(out_dir, extra_flags=(), src_dir=None, obj_dir=None, cflags=None):
     src_dir = src_dir or os.path.join(ROOT, "recomp", "out", "c")
     obj_dir = obj_dir or os.path.join(ROOT, "build", "vita_code")
     cc, ld, builtin = find_compiler()
@@ -176,7 +176,7 @@ def build_code(out_dir, extra_flags=(), src_dir=None, obj_dir=None):
     if len(sources) < 3:
         die("%s is empty: the translation did not run." % src_dir)
     os.makedirs(obj_dir, exist_ok=True)
-    flags = cc + CFLAGS + list(extra_flags) + ["-isystem", os.path.join(ROOT, "tools", "vita_code", "include"), "-isystem", builtin,
+    flags = cc + list(CFLAGS if cflags is None else cflags) + list(extra_flags) + ["-isystem", os.path.join(ROOT, "tools", "vita_code", "include"), "-isystem", builtin,
                                                "-I", os.path.join(ROOT, "rt")]
     nowin = {"creationflags": 0x08000000} if os.name == "nt" else {}   # CREATE_NO_WINDOW: no console flashing per file
 
@@ -205,23 +205,40 @@ def build_code(out_dir, extra_flags=(), src_dir=None, obj_dir=None):
 
 
 def missing_imports(so):
-    """Undefined dynamic symbols of the module that rt/code_so.c's import table lacks (it would refuse the module on the Vita)."""
+    """Undefined dynamic symbols of the module that rt/code_so.c's import table lacks (it would refuse the module at load)."""
     import re
     import struct
     d = open(so, "rb").read()
-    shoff, = struct.unpack_from("<I", d, 0x20)
-    shentsize, shnum = struct.unpack_from("<HH", d, 0x2e)
-    sections = [struct.unpack_from("<IIIIIIIIII", d, shoff + i * shentsize) for i in range(shnum)]
-    dynsym = next((h for h in sections if h[1] == 11), None)   # SHT_DYNSYM; its sh_link is the string table
-    if not dynsym:
-        return []
-    strtab = sections[dynsym[6]]
-    names = []
-    for off in range(dynsym[4], dynsym[4] + dynsym[5], 16):
-        name, _, _, _, _, shndx = struct.unpack_from("<IIIBBH", d, off)
-        if name and shndx == 0:
-            end = d.index(b"\0", strtab[4] + name)
-            names.append(d[strtab[4] + name:end].decode())
+    elf64 = d[4] == 2
+    if elf64:   # ELF64 (the aarch64 module of tools/make_android_files.py)
+        shoff, = struct.unpack_from("<Q", d, 0x28)
+        shentsize, shnum = struct.unpack_from("<HH", d, 0x3a)
+        sections = [struct.unpack_from("<IIQQQQIIQQ", d, shoff + i * shentsize) for i in range(shnum)]
+        # name(4) type(4) flags(8) addr(8) offset(8) size(8) link(4) info(4) addralign(8) entsize(8)
+        dynsym = next((h for h in sections if h[1] == 11), None)
+        if not dynsym:
+            return []
+        strtab = sections[dynsym[6]]
+        names = []
+        for off in range(dynsym[4], dynsym[4] + dynsym[5], 24):
+            name, info, other, shndx, value, size = struct.unpack_from("<IBBHQQ", d, off)
+            if name and shndx == 0:
+                end = d.index(b"\0", strtab[4] + name)
+                names.append(d[strtab[4] + name:end].decode())
+    else:   # ELF32 (the ARM module of the Vita build)
+        shoff, = struct.unpack_from("<I", d, 0x20)
+        shentsize, shnum = struct.unpack_from("<HH", d, 0x2e)
+        sections = [struct.unpack_from("<IIIIIIIIII", d, shoff + i * shentsize) for i in range(shnum)]
+        dynsym = next((h for h in sections if h[1] == 11), None)   # SHT_DYNSYM; its sh_link is the string table
+        if not dynsym:
+            return []
+        strtab = sections[dynsym[6]]
+        names = []
+        for off in range(dynsym[4], dynsym[4] + dynsym[5], 16):
+            name, _, _, _, _, shndx = struct.unpack_from("<IIIBBH", d, off)
+            if name and shndx == 0:
+                end = d.index(b"\0", strtab[4] + name)
+                names.append(d[strtab[4] + name:end].decode())
     table = set(re.findall(r"X\((\w+)\)", open(os.path.join(ROOT, "rt", "code_so.c")).read()))
     return sorted(n for n in names if n not in table)
 

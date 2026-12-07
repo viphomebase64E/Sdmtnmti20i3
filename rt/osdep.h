@@ -5,6 +5,25 @@
 #define TMNT_OSDEP_H
 
 #include <stdint.h>
+#include <pthread.h>
+
+/* A recursive mutex from a static initializer where the platform has one (the Vita's newlib and macOS). glibc and bionic
+ * (Android) have none, so there rt_mutex_recursive() opens the lock with a recursive attribute during the single-threaded
+ * start-up, before any thread exists. */
+#ifdef PTHREAD_RECURSIVE_MUTEX_INITIALIZER
+#define RT_RECURSIVE_MUTEX_INITIALIZER PTHREAD_RECURSIVE_MUTEX_INITIALIZER
+static inline void rt_mutex_recursive(pthread_mutex_t *m) { (void)m; }
+#else
+#define RT_RECURSIVE_MUTEX_INITIALIZER PTHREAD_MUTEX_INITIALIZER
+static inline void rt_mutex_recursive(pthread_mutex_t *m)
+{
+    pthread_mutexattr_t a;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(m, &a);
+    pthread_mutexattr_destroy(&a);
+}
+#endif
 
 /* Registers the calling thread for the [cpu] line (plat_vita.c; nothing on the Mac), with a name when given. */
 void plat_thread_label(const char *name);

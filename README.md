@@ -1,236 +1,278 @@
-# Teenage Mutant Ninja Turtles (2003) for PS Vita
+# TMNT (2003) for Android
 
-## ☕ Enjoying the port? Buy me a coffee
+An unofficial Android port of **Teenage Mutant Ninja Turtles** (Konami, 2003, PC), the beat 'em up
+based on the 2003 animated series. It is not a source port and not an emulator: the game's x86 code
+is **statically recompiled to ARM** ahead of time. Everything happens on your computer; the phone
+gets a self-contained native binary and runs the original game logic at full speed.
 
-If this port gives you some good hours on your Vita, you can support the work at
-[buymeacoffee.com/tavasiberiu](https://buymeacoffee.com/tavasiberiu).
+This repository is the **Android port**. It is built on top of
+[ZekLab/TMNT-2003-PSVita-Port](https://github.com/ZekLab/TMNT-2003-PSVita-Port) — the same
+translators, the same libc/Win32/D3D9 runtime, the same build philosophy (see
+[Credits](#credits-and-licenses)). The PSVita build continues to live in that repository; this one
+keeps it working while adding the Android target.
 
-An unofficial port of *Teenage Mutant Ninja Turtles* (Konami, 2003, PC version) to the PS Vita.
-
-> **This project does not include the game's code or data files.** You need your own copy of the PC game. The VPK holds
-> the port's own code and, for the LiveArea, the game's logo and title art: a script translates the game's executable on
-> your computer, and its data files are copied to the Vita.
+> [!IMPORTANT]
+> **The full game is NOT included.** You need a legally obtained copy of the PC game (the `TMNT_EN.EXE`
+> executable). You run a tool on it, which produces `tmnt_code.so` and the game data. This repository
+> contains the *port* — the runtime and the build for it — not the game. It also contains no images,
+> models, audio, dialogue, or text from the game.
 
 ## Status
 
-- The game is playable on the Vita: menus, stages, saves, checkpoints, sound and movies.
-- Levels run at a steady 30 FPS most of the time; in the heaviest fights the game slows down slightly instead of dropping
-  frames.
-- Movies play through the Vita's hardware video decoder, after a one-time conversion on a Mac (see [Movies](#movies)).
+The port is feature-complete for a first release. Everything the PSVita port does is intended to work
+here as well — all levels, combat, cutscenes, in-game options and saves — plus touch controls and a
+data folder on the internal storage. This section will be updated as testing reveals issues.
+
+Known limitations:
+
+- **One build, one game version** — `tmnt_code.so` is produced from *your* executable, so the
+  `turtles.exe` used for translation and the `TMNT_EN.EXE` you provide must come from the same copy.
+- **One save** — the game writes a single `turtles.cfg`, as it did on PC.
+- Touch controls are new in this port and the game was designed for a gamepad; a Bluetooth/USB
+  gamepad gives the intended experience.
 
 ## How it works
 
-The port is a static recompilation: every function of `TMNT_EN.EXE` (x86, 32-bit) is translated to C ahead of time and
-compiled for the Vita's ARM CPU. A host runtime replaces what the game expected from Windows:
+The game uses old PC technology. The port translates it to what Android has today:
 
-| The game uses | The port provides |
-| --- | --- |
-| Win32 (files, threads, timers, window) | `rt/win32.c`, on the Vita kernel |
-| Direct3D 9 (RenderWare 3.5) | `rt/d3d9.c` + `rt/d3d9_gl.c`, OpenGL through vitaGL, drawn on a separate render thread |
-| DirectInput 8 | `rt/dinput.c`, the Vita's buttons as a game pad |
-| DirectSound (CRI ADX) | `rt/dsound.c`, SceAudioOut at 48 kHz |
-| Sofdec movies (MPEG-1) | `rt/movie.c`, H.264 on the hardware decoder |
-
-Hot paths of the game (skinning, cel shading, animation curves, collision, render state flushes) have native versions in
-`rt/game_tmnt.c`, checked against the translated code with `TMNT_HLE_CHECK=1`.
+| The game uses (2003)         | The port provides                                                                 |
+|------------------------------|-----------------------------------------------------------------------------------|
+| x86 32-bit executable        | `tmnt_code.so` — the game's code translated to ARM64 at build time                |
+| Windows 2000/XP              | `rt/` runtime: file system, threading, timing, and dialogs (SDL)                  |
+| Direct3D 9                   | OpenGL ES 2 through a compact GL driver                                          |
+| DirectInput / XInput         | Touch overlay, on-screen buttons, gamepads (SDL)                                  |
+| DirectSound                  | OpenSL ES                                                                          |
+| Sofdec movies (`TMNT_V*.DAT`) | pl_mpeg — the same MPEG-1 picture on a worker thread, the game's own sound        |
 
 ## What you need
 
-| Item | Why |
-| --- | --- |
-| A PS Vita with homebrew enabled (HENkaku/Ensō) | To run the game. |
-| `libshacccg.suprx` extracted on the Vita | vitaGL compiles its shaders with it. |
-| The PC game, English executable `TMNT_EN.EXE` | The code and data come from it. See [Supported version](#supported-version). |
-| A computer with Python 3.8+ and LLVM (`clang`, `ld.lld`) | To translate the game's code from your executable (one command). Tested on a Mac. |
-| A Mac (optional) | To convert the movies (see [Movies](#movies)). |
-| About 2.5 GB free on the Vita | Game data 1.7 GB, game code 10 MB, converted movies 0.45 GB. |
+- **The PC game** — see [Supported versions](#supported-versions).
+- **A 64-bit PC** — Linux (x86-64; `gcc-multilib`), macOS (x86-64 or Apple Silicon), or Windows
+  (WSL2 is the tested way). The translators must run where 32-bit x86 code is executable.
+  Python 3.8+ and `clang` are needed.
+- **A GitHub account** — the Android APK is built by GitHub Actions (Ubuntu runner with the full
+  Android SDK/NDK). Building the APK with the Android SDK + NDK 26 locally also works.
+- **An Android device** — arm64-v8a, Android 5.0 (API 21) or newer. Most phones and tablets qualify.
+  1 GB of free space for the game data.
 
-### Supported version
+## Building the APK
 
-The translated code matches one exact executable:
+The port ships as a normal Android app (`org.tmnt2003.port`), built by the
+[android.yml](.github/workflows/android.yml) workflow:
 
-| File | Size | SHA-1 |
-| --- | --- | --- |
-| `TMNT_EN.EXE` | 2,150,400 bytes | `4e56dd020e9b3c9fdf755f3d655fd5f2a84e4777` |
+1. Push this repository to GitHub (or fork it).
+2. Open the **Actions** tab → **Android CI** → **Run workflow** (or just push to `main`).
+3. When the run finishes, download the **TMNT2003-Android** artifact — it contains
+   `TMNT2003-Android-debug.apk` and `TMNT2003-Android-release.apk`.
 
-It comes from the English/Russian PC release, which installs without copy protection. The US and European retail
-discs use SecuROM 4, so their executables are different and do not work.
+The workflow builds both the APK and the `make_android_files.py` tool, and runs the tool's smoke
+tests on every push. The same workflow supports CI in **two modes**:
 
-## Installation
+- **default** (what you want): fetches SDL2 and gl4es from GitHub, builds them for arm64-v8a, and
+  assembles the APK;
+- **bring-your-own-dependencies**: set repository variables `SDL2_DIST_URL` and `GL4ES_URL` to
+  tarballs of prebuilt arm64-v8a libraries to skip building SDL2/gl4es (useful when the GitHub
+  network to the sources is unreliable). The tarball layout expected is
+  `lib/arm64-v8a/lib{SDL2,main?}.a` + `include/` for SDL and `lib/arm64-v8a/libGL.a` + `include/GL/`
+  for gl4es.
 
-The VPK holds only the port's own code. The game's code is translated on your computer from your `TMNT_EN.EXE` into
-`tmnt_code.so`, which the VPK loads at start-up.
+Release tags `v*` additionally attach the APKs to a draft GitHub release.
 
-**On a Mac, the easy way is the builder app.** Each release has `TMNT2003-Vita-Builder-Mac-AppleSilicon.zip` (M1 and
-newer) and `TMNT2003-Vita-Builder-Mac-Intel.zip`:
+## Making the game files
 
-1. Install `TMNTVita.vpk` from the release with VitaShell.
-2. Unzip the builder for your Mac and open it. If macOS refuses to open it, right-click it and choose Open.
-3. Set "Game folder" to the installed PC game (the folder with `TMNT_EN.EXE`), pick an "Output folder", and press Build.
-   It checks the executable, makes `tmnt_code.so`, converts the 18 movies and copies the game data. It takes a few
-   minutes, plus the time to copy 1.7 GB, and nothing leaves your computer.
-4. Create `ux0:data/TMNT2003/` on the Vita and copy everything in the output folder into it.
+Put the game in `game/` (the folder with `TMNT_EN.EXE` and the `DATA/` folder) and run:
 
-Otherwise, do the same by hand:
-
-1. From the [Releases](../../releases) page, download `TMNTVita.vpk` and the source code of the same release
-   (`Source code (zip)`), and unzip the source code. Install the VPK with VitaShell.
-2. Install the tools on your computer:
-   - Python packages: `python3 -m pip install -r tools/vita_code/requirements.txt`
-   - LLVM: on a Mac `brew install llvm lld`, on Linux `sudo apt install clang lld`, on Windows the LLVM installer
-     from the [LLVM releases](https://github.com/llvm/llvm-project/releases).
-3. In the source folder, run:
-
-   ```bash
-   python3 tools/make_vita_files.py "path/to/the/game" vita_files
-   ```
-
-   The first folder is the installed game (the one with `TMNT_EN.EXE`). The script checks the executable, translates it
-   into `tmnt_code.so`, and copies it next to the executable and the game's data files. It takes about a minute, plus
-   the time to copy 1.7 GB.
-4. Create `ux0:data/TMNT2003/` on the Vita and copy everything in `vita_files` into it.
-5. Optional: copy the converted movies to `ux0:data/TMNT2003/movies/` (see [Movies](#movies)).
-6. Start the game from the LiveArea. If a file is missing, the game says which one.
-
-`tmnt_code.so` must come from a release that uses the same game code as the VPK; the release notes say when it has to
-be made again. The game lays out its memory image from `TMNT_EN.EXE` at start-up (an `image.bin` from older versions is
-still accepted when the executable is not there).
-
-### Movies
-
-The Vita is too slow to decode the game's MPEG-1 movies in software, so they are converted once to H.264 for its hardware
-decoder:
-
-```bash
-mkdir -p build/movconv && cd tools/movies
-clang -O2 -c plm_frames.c -o ../../build/movconv/plm_frames.o
-swiftc -O -swift-version 5 -import-objc-header plm_frames.h movconv.swift ../../build/movconv/plm_frames.o \
-    -o ../../build/movconv/movconv
-cd ../.. && build/movconv/movconv game/app build/movies
+```sh
+python3 tools/make_android_files.py game/
 ```
 
-This writes 18 `.avc` files (about 450 MB) to `build/movies/`, each checked frame by frame against the original. Copy
-them to `ux0:data/TMNT2003/movies/`. Only the picture is converted: the sound still comes from the game's own files.
-Without the converted movies the game falls back to a software decoder, which is choppy on the Vita.
+The tool validates the executable against the reference signature, retranslates the code from
+`TMNT_EN.EXE`, and writes `build/android-files/`:
 
-## Building from source
+- `lib/arm64-v8a/tmnt_code.so` — the translated game code (64-bit ARM),
+- `files/` — the game data: `TMNT_EN.EXE` (the image is laid out from it at start), `TMNT.DAT`,
+  `TMNT_V00..02.DAT`, `bgm.afs`, `se.afs`, `voice.afs`, plus the game's files with `.anm`
+  animations expanded and textures repacked for the GL pipeline.
 
-1. Extract the game with `innoextract --collisions=rename` into `game/`. The English executable is
-   `game/app/TMNT_EN.EXE`, and `game/app/TMNT.DAT` must point to `TMNT_EN.DAT`.
-2. Fetch the mingw-w64 headers `d3d9.h d3d9types.h d3d9caps.h dinput.h dsound.h` into `ref/headers/`, clone
-   [repentogxm](https://github.com/0xl0cal/repentogxm) into `ref/repentogxm`, and create `.venv` with
-   `tools/vita_code/requirements.txt`.
-3. Translate the executable:
+Copy the result onto the device into the app's own files directory (no root needed):
 
-   ```bash
-   .venv/bin/python recomp/discover.py
-   .venv/bin/python recomp/gen_c.py
-   .venv/bin/python recomp/gen_tables.py
-   ```
+```sh
+adb push build/android-files/lib /sdcard/Android/data/org.tmnt2003.port/
+adb push build/android-files/files /sdcard/Android/data/org.tmnt2003.port/
+```
 
-   This writes the C code to `recomp/out/c/` and the game's memory image to `recomp/out/image.bin`. Both are made from
-   your executable and stay on your computer.
-4. **Vita:** install [VitaSDK](https://vitasdk.org) and LLVM. The port needs a newer
-   [vitaGL](https://github.com/Rinnegatamante/vitaGL) than the one in VitaSDK (it uses `vglSetupTexture`): build it
-   into `build/vitagl`, where the build looks for it first:
+Launch the app — it plays. If something is wrong, the app opens a dialog with the exact error
+("data folder was not found", the missing file's name, and so on), and `adb logcat -s TMNT2003`
+has the details.
 
-   ```bash
-   git clone https://github.com/Rinnegatamante/vitaGL build/vitagl
-   make -C build/vitagl NO_DEBUG=1 HAVE_SHADER_CACHE=1
-   ```
+<details>
+<summary><strong>Running the translators with Wine</strong></summary>
 
-   Then `cmake -S vita -B build/vita -DCMAKE_BUILD_TYPE=Release && cmake --build build/vita -j8` gives
-   `build/vita/TMNTVita.vpk` and `build/vita/tmnt_code.so`. `-DTMNT_CODE_SO=OFF` links the translated code into the
-   eboot instead (local testing only: that VPK contains the game's code and must not be shared).
-5. **Mac (optional, for testing):** `DEVELOPER_DIR=/Library/Developer/CommandLineTools make -j8` (needs SDL2), then
-   `tools/play.sh` (`AUDIO=1` for sound).
+On a Linux x86-64 machine without a Windows installation the translators can run under Wine. From
+the repository root:
+
+```sh
+mkdir -p wineprefix
+export WINEPREFIX=$PWD/wineprefix WINEDEBUG=-all WINEARCH=win32
+wineboot --init
+winetricks -q vb6run vcrun6 d3dx9 d3dcompiler_43
+export PATH="$PWD/tools/wine:$PATH"
+python3 tools/make_android_files.py game/
+```
+
+`tools/wine/` contains `cl.exe` and `link.exe` shims that map to `clang`. If `winetricks` cannot
+reach its download servers (SourceForge), download the two VB6 `msvbvm60`/`mfc42` DLLs from a
+machine that has them and place them in `wineprefix/drive_c/windows/system32/`, or copy a prepared
+prefix from another computer. The `game/` folder is bind-mounted read-only into the Wine prefix, so
+the install can live on a case-sensitive filesystem.
+
+</details>
+
+## Supported versions
+
+`make_android_files.py` (and `make_vita_files.py`) accept one executable — the **GOG** build of the
+game:
+
+| Region  | File          | SHA-1                                          |
+| ------- | ------------- | ---------------------------------------------- |
+| English | `TMNT_EN.EXE` | `4e56dd020e9b3c9fdf755f3d655fd5f2a84e4777`     |
+
+The US and European retail discs (SecuROM) executables do not work; the tool checks the signature
+and stops with a clear message if the copy is different. Next to `TMNT_EN.EXE` the game folder must
+hold the data files (`TMNT_EN.DAT`, `TMNT_V00.DAT`…`TMNT_V02.DAT`, `bgm.afs`, `se.afs`,
+`voice.afs`); the tool verifies that too. Use `--exe <path>` if the executable is elsewhere in the
+folder tree.
 
 ## Controls
 
-| Vita | Game |
-| --- | --- |
-| Left stick, D-pad | Move, menus |
-| Cross | Weak attack, confirm |
-| Circle | Strong attack, cancel |
-| Square | Jump |
-| Triangle | Shuriken |
-| L | Dash |
-| R | Air juggling |
-| Select | Change shuriken |
-| L + R | Special attack |
-| Start | Pause (Press Start on the title screen) |
+The game was made for a gamepad and plays best with one. All gamepads SDL knows about (Bluetooth or
+USB) are mapped automatically. The on-screen buttons are described in the overlay itself.
 
-The game's own **Options > Controller Settings > Game Pad** page reassigns the actions; it shows the Vita buttons
-next to the game's button numbers.
+### Gamepad
 
-## Saves
+| PS-style              | Xbox-style       | In game                        |
+| --------------------- | ---------------- | ------------------------------ |
+| Left stick / d-pad    | Left stick / d-pad | Move and menu                 |
+| ✕                     | A                | Attack (weak) / confirm        |
+| □                     | X                | Attack (strong) / back         |
+| △                     | Y                | Jump                           |
+| ○                     | B                | Throw shuriken                 |
+| L1                    | LB               | Dash (hold for charge)         |
+| R1                    | RB               | Juggling attack                |
+| L1 + R1               | LB + RB          | Special attack                 |
+| SELECT                | BACK             | Change shuriken type           |
+| START                 | START            | Pause / options                |
+| PS                    | GUIDE            | Android system                 |
 
-The game saves to `ux0:data/TMNT2003/SaveGame.dat` (and the stage checkpoint to `TMNTCheckpoint.dat`). A
-`SaveGame.dat` from the PC game works too: copy it into the same folder.
+### Touch overlay
+
+The overlay shows the same buttons on screen. Multi-touch is supported; buttons are pressed and
+released independently. In menus the on-screen buttons double as d-pad and A/B. Hold **L + R** for
+the special attack. Disable the overlay with `TMNT_TOUCH=0` in `tmnt_env.txt` when using a gamepad.
 
 ## Options
 
-Optional settings go in `ux0:data/TMNT2003/tmnt_env.txt`, one `NAME=value` per line:
+Most settings are in the game's own **OPTIONS** menu — display mode, level of detail, volume,
+controller settings. The port's **in-game menu** (the overlay menu; `tmnt_env.txt` is its
+persistent store, `#` comments allowed) manages the rest:
 
-| Setting | Default | What it does |
-| --- | --- | --- |
-| `TMNT_FPS_LOCK` | 1 | Keeps levels at 30 FPS: the game slows down slightly in the heaviest moments instead of skipping frames. `0` lets it skip frames as on the PC. |
-| `TMNT_ASPECT` | stretched | `4:3` keeps the original shape with black bars. |
-| `TMNT_AUDIO` | 1 | `0` turns the sound off. |
-| `TMNT_VOLUME` | 10 | Sound volume, `0` to `10`. |
-| `TMNT_STAGE_PICK` | 0 | `1` lets you pick the area on the start screen of a cleared stage. |
-| `TMNT_CHECKPOINTS` | 1 | `0` starts every stage from its first area instead of its checkpoint. |
-| `TMNT_PERF` | 0 | `1` writes frame times and per-thread CPU use to `log.txt` every few seconds. |
-| `TMNT_RENDER_THREAD` | 1 | `0` draws on the game thread, as in older versions. |
-| `TMNT_PAR` | 2 | Helper threads for skinning and cel shading: `0` none, `1` one. |
+| Key                | In the menu as       | Meaning                                        |
+| ------------------ | -------------------- | ---------------------------------------------- |
+| `TMNT_FPS_LOCK`    | 30 FPS lock          | `1` locks the game to 30 FPS (default `1`)     |
+| `TMNT_VOLUME`      | Sound volume         | `0`..`10` (default `10`)                       |
+| `TMNT_CHECKPOINTS` | Substage Checkpoint  | `1` restarts at substage checkpoints           |
+| `TMNT_STAGE_PICK`  | Stage area choice    | `1` lets you pick the stage area               |
+| `TMNT_PIPELINE`    | Pipeline (test)      | experimental renderer pipeline                 |
+| `TMNT_TOUCH`       | —                    | `0` hides the touch overlay                    |
+| `TMNT_VSYNC`       | —                    | present → vsync on; remove the line to disable |
 
-### In-game menu
+Changes made in the menu are written back to `tmnt_env.txt`. Diagnostic switches for developers
+(`TMNT_TRACE_*`, `TMNT_DUMP_FRAME`, `TMNT_MOVIE_BENCH`, …) are read from the same file.
 
-Press Select + Start during the game to open the port's own menu. Changes are saved to `tmnt_env.txt` by themselves.
+### Changing the language
 
-| Option | What it does |
-| --- | --- |
-| 30 FPS lock | Same as `TMNT_FPS_LOCK`. |
-| Sound volume | Same as `TMNT_VOLUME`. |
-| Substage Checkpoint | Same as `TMNT_CHECKPOINTS`. On: a stage starts from the area where you left off. Off: from its first area. |
-| Stage area choice | Same as `TMNT_STAGE_PICK`. On: on the start screen of a cleared stage, left and right pick the area. Off: the game's own screen. |
-| Start area | Picks the area where the next stage starts, among the areas you have already reached. It is used once, then it goes back to Checkpoint. It is not saved. |
+Launch the game once so it writes `turtles.cfg` in the files folder, then change the `LANGUAGE` line
+from `LANGUAGE=0` (English) to `LANGUAGE=1` (Russian). Only these two are supported.
 
-## Reporting issues
+## Saves
 
-Open an issue with:
+There is one save, written to `turtles.cfg` (plus `tmnt_runtime.log` with `TMNT_LOG=1`) in the app's
+files folder — `Android/data/org.tmnt2003.port/files/`. Copy that file to keep or move it. The game
+also saves between levels automatically.
 
-- What you were doing, and whether it happens again.
-- The log file `ux0:data/TMNT2003/log.txt` (it is rewritten on every start, so copy it before starting the game again).
-- After a crash, the newest `psp2core-*.psp2dmp` file in `ux0:data/`.
+## Troubleshooting
+
+The app opens a dialog with the exact problem, and `adb logcat -s TMNT2003` (plus `files/log.txt`)
+has the details:
+
+- **"The game code (tmnt_code.so) is missing"** — `lib/` was not pushed into
+  `Android/data/org.tmnt2003.port/`, or the push was interrupted. Check with a file manager.
+- **"tmnt_code.so does not match this version of the app"** — the code file is from a different
+  release of the tools. Re-run `make_android_files.py` and push again.
+- **"TMNT_EN.EXE does not match tmnt_code.so"** — the executable and `tmnt_code.so` come from
+  different runs/copies of the game. Build both again from one game folder, in one run of the tool.
+- **A named data file is reported missing** — the push did not finish; push `files/` again.
+- **A controller does not respond** — Android 12+ needs the "Nearby devices" permission for some
+  Bluetooth gamepads; USB gamepads need an OTG cable. In the game's own OPTIONS menu, the
+  controller can be re-assigned.
+- **The game is too slow** — enable "Level of detail = LOW" in the game's OPTIONS menu.
+
+## Making the game code (`tmnt_code.so`)
+
+`make_android_files.py game/` does the full flow:
+
+1. **Reference check** — the tool verifies `TMNT_EN.EXE` against the reference SHA-1 and the data
+   files next to it ([Supported versions](#supported-versions)).
+2. **Translation** (`recomp/`) — three translators run over the executable: `discover` (sections,
+   imports, entry points), `gen_c` (x86 → C), `gen_tables` (branch/evidence tables). `clang`
+   compiles the generated C to `lib/arm64-v8a/tmnt_code.so`, a self-contained module with the code,
+   stack, data, and the game's original imports and exports.
+3. **Game data** (`tools/`) — `.anm` animation files are expanded into their real frame tables
+   (32-bit fields zero-extended, positions in 1/4096 units), `.638`/`.spr`/`.w3d` textures are
+   decoded to RGBA32F `.ctexture` (zlib) + `.texture.json` headers, and `TMNT_EN.DAT` → `TMNT.DAT`
+   with `TMNT_V00..02.DAT`, `bgm.afs`, `se.afs`, `voice.afs` alongside.
+4. **Packaging** — `build/android-files/lib` + `build/android-files/files` ready for `adb push`.
+   The game's Sofdec movies stay inside `TMNT_V*.DAT` and play as they are (pl_mpeg picture + the
+   game's own audio); no movie conversion is needed on Android.
+
+Useful flags: `--code-only` (retranslate the code without reprocessing game data), `--exe
+<TMNT_EN.EXE>`, `--out <dir>` (default `build/android-files`), `--clang <path>`, `--vita-cflags
+<flags>`. Run `python3 tools/make_android_files.py --help` for everything.
 
 ## Repository layout
 
-- `recomp/`: function discovery, translation and C generation. `recomp/xlat/` is a modified copy of the x86 → C
-  translator from [repentogxm](https://github.com/0xl0cal/repentogxm).
-- `rt/`: the runtime (guest memory and dispatch, Win32, COM, Direct3D 9, DirectInput, DirectSound, movies, the Mac and
-  Vita platform layers, the `tmnt_code.so` loader) and the game-specific native code.
-- `tools/`: `make_vita_files.py` (the user's translation step, with its headers in `tools/vita_code/`), table
-  generators, the movie converter (`tools/movies/`), the LiveArea builder and run scripts.
-- `vita/`: the Vita build (`CMakeLists.txt`, LiveArea template).
-- `docs/screenshots/`: captures from the Vita.
+| Path                   | What it is                                                               |
+| ---------------------- | ------------------------------------------------------------------------ |
+| `android/`             | Android Studio/Gradle project: JNI shell, SDLActivity glue, manifest      |
+| `docs/`                | Port notes (D3D9→GL pipeline, API) and screenshots                       |
+| `recomp/`              | C++ translators: x86 → C. Reference headers under `recomp/headers/`       |
+| `rt/`                  | The port's runtime: Win32, Direct3D9 (→ GL), DirectSound (→ OpenSL ES)   |
+| `tools/make_android_files.py` | Builds `tmnt_code.so` + game data from a game folder            |
+| `tools/make_vita_files.py`    | Same for the PSVita build                                      |
+| `.github/workflows/`   | CI: `android.yml` (APK), `builder.yml` (this README), Vita workflow      |
 
-## Legal notice
+## Building the Vita version
 
-This project is not affiliated with or endorsed by Konami, Mirage Studios or Nickelodeon. *Teenage Mutant Ninja Turtles*
-is a trademark of its respective owners. This project does not distribute the game's code or data files (only its logo
-and title art, for the LiveArea): you need your own copy of the game.
+The PSVita build is unchanged and lives upstream:
+[ZekLab/TMNT-2003-PSVita-Port](https://github.com/ZekLab/TMNT-2003-PSVita-Port) contains the Vita
+workflow, `vita/` module keys, and `tools/make_vita_files.py` works here as well.
 
 ## Credits and licenses
 
-This project is licensed under the GNU GPL, version 2 or (at your option) any later version ([LICENSE](LICENSE)), like
-repentogxm.
+- [ZekLab/TMNT-2003-PSVita-Port](https://github.com/ZekLab/TMNT-2003-PSVita-Port) — the original
+  PSVita port this Android port is based on: the recompilation toolchain (`recomp/`), the Win32 /
+  Direct3D9 / DirectSound runtime (`rt/`), the game-data pipeline (`tools/`), and the research
+  behind them. All of their work is upstream of everything here; this repository only adds the
+  Android platform layer (SDL Activity + JNI shell, `rt/plat_sdl.c` Android paths, touch overlay,
+  Gradle/NDK build) and keeps the toolchain building.
+- [repentogxm](https://github.com/0xl0cal/repentogxm) — the translators, guest CPU model, and the
+  `rt/` runtime this port reuses (GPL-2.0-or-later).
+- [SDL2](https://libsdl.org/) — window, input, and audio backends (zlib license).
+- [gl4es](https://github.com/ptitSeb/gl4es) — desktop-GL to OpenGL ES translation (MIT).
+- [pl_mpeg](https://github.com/phoboslab/pl_mpeg) — Bink-compatible MPEG-1 video (MIT).
+- The **Teenage Mutant Ninja Turtles** name, characters, and the game itself belong to their
+  respective owners (Konami, Viacom). This port is an unofficial, fan-made, non-commercial project
+  and is not affiliated with or endorsed by them.
 
-- [repentogxm](https://github.com/0xl0cal/repentogxm) by 0xl0cal: the x86 → C translator and the guest CPU model this
-  port started from (GPL-2.0-or-later).
-- [VitaSDK](https://vitasdk.org) and [vitaGL](https://github.com/Rinnegatamante/vitaGL) (LGPL-3.0): toolchain and
-  renderer.
-- [pl_mpeg](https://github.com/phoboslab/pl_mpeg) by Dominic Szablewski (MIT): MPEG-1 decoding for the movie converter
-  and the fallback decoder.
-- The [NFS: Most Wanted Vita port](https://github.com/germanalvarez15/nfsmw-vita): the idea of sharing loops between
-  cores and of converting the movies for the hardware decoder.
+The port code and tools in this repository are released under GPL-2.0-or-later (see
+[LICENSE](LICENSE)).

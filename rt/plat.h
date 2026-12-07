@@ -6,6 +6,11 @@
 
 #ifdef __vita__
 #include <vitaGL.h>
+#elif defined(__ANDROID__)
+/* gl4es (bundled in the Android build): the same fixed-function OpenGL the runtime uses, over GLES 2. */
+#define GL_GLEXT_PROTOTYPES 1
+#include <GL/gl.h>
+#include <GL/glext.h>
 #else
 #define GL_SILENCE_DEPRECATION
 #include <OpenGL/gl.h>
@@ -36,9 +41,11 @@ void plat_gl_thread(int take);
 void plat_power_info(int *arm, int *gpu, int *battery);
 /* Starts stereo S16 output pulling from `mix`; returns the output rate. */
 int plat_audio_start(void (*mix)(int16_t *out, int frames));
-#ifdef __vita__
+#ifdef __ANDROID__
+/* The app's game folder (Android/data/<package>/files): the runtime starts there, like the Vita's ux0:data/TMNT2003. */
+const char *plat_data_dir(void);
+#endif
 /* Shows `msg` in a system message box until the user closes it, then ends the app. */
 void plat_fatal(const char *msg) __attribute__((noreturn));
-#endif
 
 #endif
