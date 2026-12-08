@@ -1,0 +1,27 @@
+# Game data and anything derived from the executable stay local.
+/game/
+/installer/
+/recomp/out/
+/build/
+# Local tools and references (see README.md).
+/wineprefix/
+/tools/wine/
+/ref/
+/.venv/
+__pycache__/
+# Run outputs.
+/logs/
+*.log
+*.wav
+*.pid
+# Unused copy of the repentogxm runtime.
+/rt/guest.c
+# Android build outputs and copied game files.
+/android/app/lib/
+/android/app/bin/
+/android/local.properties
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/app/.cxx/
+*.apk

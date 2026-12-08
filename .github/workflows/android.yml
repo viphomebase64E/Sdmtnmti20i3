@@ -1,0 +1,88 @@
+# The Android APK: built on pushes and pull requests, attached to the release on v* tags. The APK holds only the port's
+# own code; each user makes tmnt_code.so and copies the game files to the device (tools/make_android_files.py, README).
+#
+# setup-android@v4: v3 requests the legacy `tools` SDK package, which Google removed from the SDK catalog in September
+# 2026 ("Failed to find package 'tools'"); v4 installs `platform-tools` instead and runs on node24.
+# The runner images no longer ship NDK 26 (policy of 2026-01-12), so the pinned NDK is installed explicitly.
+name: android
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Android SDK
+        uses: android-actions/setup-android@v4
+      - name: NDK 26.1.10909125 (pinned)
+        run: |
+          sdkmanager "ndk;26.1.10909125"
+          test -d "$ANDROID_HOME/ndk/26.1.10909125"
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Build the APKs
+        working-directory: android
+        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleRelease
+      - name: Collect the APKs
+        run: |
+          mkdir -p upload
+          cp android/app/build/outputs/apk/debug/app-debug.apk upload/TMNT2003-Android-debug.apk
+          cp android/app/build/outputs/apk/release/*.apk upload/
+          cd upload && for f in app-release*.apk; do mv "$f" "TMNT2003-Android-${f#app-}"; done && cd ..
+          ls -la upload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TMNT2003-Android
+          path: upload
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --notes ""
+          gh release upload "$GITHUB_REF_NAME" upload/*.apk --clobber
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          echo "::warning::apk job failed; environment diagnostics follow in this step's log"
+          java -version 2>&1 | head -2 | sed 's/^/::warning::java /' || true
+          ls "$ANDROID_HOME" 2>/dev/null | head -8 | sed 's/^/::warning::sdk /' || true
+          ls "$ANDROID_HOME/ndk" 2>/dev/null | head -8 | sed 's/^/::warning::ndk /' || true
+          ls android/app/build/outputs/apk 2>/dev/null | sed 's/^/::warning::apk /' || true
+
+  tools-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python packages
+        run: python -m pip install -r tools/vita_code/requirements.txt
+      - name: The game files tools (syntax and error paths)
+        run: |
+          python -m py_compile recomp/discover.py recomp/gen_c.py recomp/gen_tables.py tools/make_vita_files.py tools/make_android_files.py
+          out=$(python tools/make_android_files.py /nonexistent out 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q "TMNT_EN.EXE was not found"

@@ -1,0 +1,74 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'org.tmnt2003.port'
+    compileSdk 34
+    ndkVersion '26.1.10909125'
+
+    defaultConfig {
+        applicationId 'org.tmnt2003.port'
+        minSdk 21
+        targetSdk 34
+        versionCode 1
+        versionName '0.05-android'
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_PLATFORM=android-21', '-DANDROID_STL=c++_static'
+                targets 'main'
+            }
+        }
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+
+    sourceSets {
+        main {
+            // SDL2's Java side (SDLActivity and friends): vendored from SDL 2.32.10's android-project template,
+            // whose header invites copying it into your own app.
+            java.srcDirs += ['src/main/java']
+        }
+    }
+
+    // Optional release signing: set TMNT_KEYSTORE_FILE, TMNT_KEYSTORE_PASSWORD, TMNT_KEY_ALIAS and TMNT_KEY_PASSWORD
+    // (e.g. in CI secrets) to get an installable release APK; without them the release build is unsigned.
+    def keystorePath = System.getenv('TMNT_KEYSTORE_FILE')
+    signingConfigs {
+        if (keystorePath) {
+            release {
+                storeFile file(keystorePath)
+                storePassword System.getenv('TMNT_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('TMNT_KEY_ALIAS')
+                keyPassword System.getenv('TMNT_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (keystorePath) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+    }
+}
