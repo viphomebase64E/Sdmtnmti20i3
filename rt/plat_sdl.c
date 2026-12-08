@@ -607,9 +607,27 @@ void plat_fatal(const char *msg)
 }
 
 #ifdef __ANDROID__
+/* The game folder: <app files>/gamedir.txt names the folder the user picked in the launcher (SetupActivity), or the
+ * app files dir itself when nothing was picked (README's adb way). */
 const char *plat_data_dir(void)
 {
+    static char dir[1024];
     const char *p = SDL_AndroidGetExternalStoragePath();
-    return p ? p : SDL_AndroidGetInternalStoragePath();
+    if (!p) p = SDL_AndroidGetInternalStoragePath();
+    if (!p) return NULL;
+    snprintf(dir, sizeof dir, "%s/gamedir.txt", p);
+    FILE *f = fopen(dir, "r");
+    if (f) {
+        if (fgets(dir, sizeof dir, f)) {
+            dir[strcspn(dir, "\r\n")] = 0;
+            if (dir[0] && access(dir, F_OK) == 0) {
+                fclose(f);
+                return dir;
+            }
+        }
+        fclose(f);
+    }
+    snprintf(dir, sizeof dir, "%s", p);
+    return dir;
 }
 #endif

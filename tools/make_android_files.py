@@ -5,9 +5,10 @@ are (the phone plays them in software, no conversion needed).
 
     python3 tools/make_android_files.py GAME_FOLDER OUT_FOLDER
 
-GAME_FOLDER is the installed game (or what innoextract wrote); it must hold TMNT_EN.EXE. Copy everything in OUT_FOLDER to
-the game folder on the device (Android/data/org.tmnt2003.port/files/, see the README). Needs Python 3.8+ with pefile and
-capstone (tools/vita_code/requirements.txt) and LLVM (clang and ld.lld) or Zig. Nothing of the game leaves your computer.
+GAME_FOLDER is the installed game (or what innoextract wrote); it must hold TMNT_EN.EXE. Copy OUT_FOLDER to the device
+(anywhere) and pick it in the app's folder selector, or push it into Android/data/org.tmnt2003.port/files/ (see the
+README). Needs Python 3.8+ with pefile and capstone (tools/vita_code/requirements.txt) and LLVM (clang and ld.lld) or
+Zig. Nothing of the game leaves your computer.
 
     python3 tools/make_android_files.py --code-only OUT_FOLDER
 

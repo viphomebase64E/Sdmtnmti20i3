@@ -1,3 +1,21 @@
 <resources>
     <string name="app_name">TMNT (2003)</string>
+
+    <!-- SetupActivity: choosing the game folder -->
+    <string name="setup_message">The game files are not set up yet. Make them on your computer from your copy of the
+        game with tools/make_android_files.py (see the README), put the output folder anywhere on this device,
+        and select it here. Nothing of the game is copied — the app reads the folder in place.</string>
+    <string name="setup_ready">The game folder looks ready. If the game does not start, select the folder again.</string>
+    <string name="setup_missing">This folder is missing: %1$s</string>
+    <string name="setup_select">Select game folder</string>
+    <string name="setup_how">How do I make the files?</string>
+    <string name="setup_how_text">On your computer, next to tools/make_android_files.py:\n\n
+        python3 tools/make_android_files.py GAME_FOLDER OUT_FOLDER\n\n
+        GAME_FOLDER is the installed game (the folder with TMNT_EN.EXE; the GOG version).
+        OUT_FOLDER receives tmnt_code.so, TMNT_EN.EXE and the data files. Copy OUT_FOLDER to the device
+        (any folder: Download, SD card, …) and select it here. Needs Python 3.8+ (pefile, capstone) and
+        LLVM (clang, ld.lld) or Zig. Nothing of the game leaves your computer.</string>
+    <string name="setup_permission">The app needs "All files access" to read the game folder you select
+        (nothing is copied; the game runs from that folder). You can turn this off again afterwards.</string>
+    <string name="setup_permission_go">Open settings</string>
 </resources>

@@ -80,30 +80,34 @@ Release tags `v*` additionally attach the APKs to a draft GitHub release.
 
 ## Making the game files
 
-Put the game in `game/` (the folder with `TMNT_EN.EXE` and the `DATA/` folder) and run:
+Run the tool with two folders — the game's, and where to write:
 
 ```sh
-python3 tools/make_android_files.py game/
+python3 tools/make_android_files.py GAME_FOLDER build/android-files
 ```
 
-The tool validates the executable against the reference signature, retranslates the code from
-`TMNT_EN.EXE`, and writes `build/android-files/`:
+`GAME_FOLDER` is the installed game (the folder with `TMNT_EN.EXE`; the GOG version, see
+[Supported versions](#supported-versions)). The tool checks the executable, translates the code,
+and writes one folder:
 
-- `lib/arm64-v8a/tmnt_code.so` — the translated game code (64-bit ARM),
-- `files/` — the game data: `TMNT_EN.EXE` (the image is laid out from it at start), `TMNT.DAT`,
-  `TMNT_V00..02.DAT`, `bgm.afs`, `se.afs`, `voice.afs`, plus the game's files with `.anm`
-  animations expanded and textures repacked for the GL pipeline.
+- `tmnt_code.so` — the translated game code (64-bit ARM),
+- `TMNT_EN.EXE` — the game's executable (the image is laid out from it at start),
+- `TMNT.DAT`, `TMNT_V00..02.DAT`, `bgm.afs`, `se.afs`, `voice.afs` — the game data with the
+  names the game opens.
 
-Copy the result onto the device into the app's own files directory (no root needed):
+Copy that folder to the device — anywhere at all (Downloads, SD card, a folder you made). Then
+start the app: it offers **Select game folder**; pick the folder you copied. The app reads it in
+place (nothing is copied) and starts; the choice is remembered. On Android 11+ the picker asks
+once for "All files access" so the game can read that folder directly.
+
+Or put the files into the app's own folder with adb and skip the picker:
 
 ```sh
-adb push build/android-files/lib /sdcard/Android/data/org.tmnt2003.port/
-adb push build/android-files/files /sdcard/Android/data/org.tmnt2003.port/
+adb push build/android-files/. /sdcard/Android/data/org.tmnt2003.port/files/
 ```
 
-Launch the app — it plays. If something is wrong, the app opens a dialog with the exact error
-("data folder was not found", the missing file's name, and so on), and `adb logcat -s TMNT2003`
-has the details.
+If something is wrong, the app opens a dialog with the exact error (the missing file's name,
+"does not match", and so on), and `adb logcat -s TMNT2003` has the details.
 
 <details>
 <summary><strong>Running the translators with Wine</strong></summary>
@@ -117,7 +121,7 @@ export WINEPREFIX=$PWD/wineprefix WINEDEBUG=-all WINEARCH=win32
 wineboot --init
 winetricks -q vb6run vcrun6 d3dx9 d3dcompiler_43
 export PATH="$PWD/tools/wine:$PATH"
-python3 tools/make_android_files.py game/
+python3 tools/make_android_files.py game/ build/android-files
 ```
 
 `tools/wine/` contains `cl.exe` and `link.exe` shims that map to `clang`. If `winetricks` cannot
@@ -219,25 +223,23 @@ has the details:
 
 ## Making the game code (`tmnt_code.so`)
 
-`make_android_files.py game/` does the full flow:
+`make_android_files.py GAME_FOLDER OUT_FOLDER` does the full flow:
 
 1. **Reference check** — the tool verifies `TMNT_EN.EXE` against the reference SHA-1 and the data
    files next to it ([Supported versions](#supported-versions)).
 2. **Translation** (`recomp/`) — three translators run over the executable: `discover` (sections,
-   imports, entry points), `gen_c` (x86 → C), `gen_tables` (branch/evidence tables). `clang`
-   compiles the generated C to `lib/arm64-v8a/tmnt_code.so`, a self-contained module with the code,
-   stack, data, and the game's original imports and exports.
-3. **Game data** (`tools/`) — `.anm` animation files are expanded into their real frame tables
-   (32-bit fields zero-extended, positions in 1/4096 units), `.638`/`.spr`/`.w3d` textures are
-   decoded to RGBA32F `.ctexture` (zlib) + `.texture.json` headers, and `TMNT_EN.DAT` → `TMNT.DAT`
-   with `TMNT_V00..02.DAT`, `bgm.afs`, `se.afs`, `voice.afs` alongside.
-4. **Packaging** — `build/android-files/lib` + `build/android-files/files` ready for `adb push`.
-   The game's Sofdec movies stay inside `TMNT_V*.DAT` and play as they are (pl_mpeg picture + the
-   game's own audio); no movie conversion is needed on Android.
+   imports, entry points — static disassembly; nothing of the game is executed), `gen_c` (x86 → C),
+   `gen_tables` (branch/evidence tables). `clang` compiles the generated C to `tmnt_code.so`, a
+   self-contained module with the code, stack, data, and the game's original imports and exports.
+3. **Game data** — the data files are copied with the names the game opens: `TMNT_EN.DAT` →
+   `TMNT.DAT`, alongside `TMNT_V00..02.DAT`, `bgm.afs`, `se.afs`, `voice.afs`.
+4. **Packaging** — the whole output folder, ready to copy to the device. The game's Sofdec movies
+   stay inside `TMNT_V*.DAT` and play as they are (pl_mpeg picture + the game's own audio); no
+   movie conversion is needed on Android.
 
-Useful flags: `--code-only` (retranslate the code without reprocessing game data), `--exe
-<TMNT_EN.EXE>`, `--out <dir>` (default `build/android-files`), `--clang <path>`, `--vita-cflags
-<flags>`. Run `python3 tools/make_android_files.py --help` for everything.
+Developers: `python3 tools/make_android_files.py --code-only OUT_FOLDER [compiler flags]`
+compiles `recomp/out/c` alone into `OUT_FOLDER/tmnt_code.so`. Nothing of the game leaves your
+computer.
 
 ## Repository layout
 
